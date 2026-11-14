@@ -21,12 +21,15 @@ from pathlib import Path
 
 if os.getuid() == 0 or os.geteuid() == 0:
     raise SystemExit("The runtime user is root")
-paths = ("/uv", "/uvx", "/usr/local/bin/uv", "/usr/local/bin/uvx", "/usr/bin/uv")
+# Inspect files directly in PATH and the fixed directories below.
+directories: list[str] = os.get_exec_path() + [
+    "/", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"
+]
 if any(
     (Path(directory) / name).is_file()
-    for directory in os.get_exec_path()
+    for directory in directories
     for name in ("uv", "uvx")
-) or any(Path(path).is_file() for path in paths):
+):
     raise SystemExit("The runtime contains uv")
 """
 

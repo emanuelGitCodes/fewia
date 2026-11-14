@@ -361,16 +361,29 @@ def test_runtime_probe_rejects_nonexecutable_files_on_custom_path(
 
 
 @pytest.mark.parametrize(
-    "known_path",
-    ["/uv", "/uvx", "/usr/local/bin/uv", "/usr/local/bin/uvx", "/usr/bin/uv"],
+    "directory",
+    [
+        "/",
+        "/bin",
+        "/sbin",
+        "/usr/bin",
+        "/usr/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+    ],
 )
+@pytest.mark.parametrize("filename", ["uv", "uvx"])
 def test_runtime_probe_rejects_nonexecutable_uv_at_known_paths(
-    smoke: ModuleType, monkeypatch: pytest.MonkeyPatch, known_path: str
+    smoke: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    directory: str,
+    filename: str,
 ) -> None:
     monkeypatch.setattr(os, "getuid", lambda: 1000)
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(os, "get_exec_path", lambda: [])
-    monkeypatch.setattr(Path, "is_file", lambda path: str(path) == known_path)
+    monkeypatch.setenv("PATH", "/custom/runtime-bin")
+    known_path = Path(directory) / filename
+    monkeypatch.setattr(Path, "is_file", lambda path: path == known_path)
     with pytest.raises(SystemExit, match="The runtime contains uv"):
         exec(smoke.RUNTIME_PROBE, {})
 
