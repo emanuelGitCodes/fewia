@@ -5411,3 +5411,7 @@ Terra requested changes at `7f4cd0b9` because non-executable `uvx` outside the f
 ## 2026-11-14 — Check both tool names off PATH
 
 The second review identified `/usr/bin/uvx` retained outside PATH. Repair `cb75e753` checks `uv` and `uvx` across the same standard directory set and every runtime PATH entry. Fourteen standard-location cases cover both names; nine failed against the former probe. A real off-PATH mode-0644 fault changed from passing to failing while the unchanged backend image continued to pass. Focused validation passed 208 tests before final combined gates and review.
+
+## 2026-11-14 — Isolate the launcher fixture clock
+
+GitHub run `43629372840` failed one launcher case at `25d27e15`; the other 20,335 backend cases passed. The fixture replaced global `time.sleep`, which POSIX subprocess waiting also calls. A controlled subprocess retry reproduced the exact simulated-deadline error. Repair `3f6b26ab` supplies a clock proxy only to launcher imports and leaves standard-library time unchanged. Its module passed 113 tests with one opt-in skip. Five mutations failed their expected assertions, including restoration of the global clock patch. Production launcher and HTTP timeout code remain unchanged.
