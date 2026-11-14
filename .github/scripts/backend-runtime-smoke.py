@@ -24,7 +24,7 @@ if os.getuid() == 0 or os.geteuid() == 0:
     raise SystemExit("The runtime user is root")
 paths = ("/uv", "/uvx", "/usr/local/bin/uv", "/usr/local/bin/uvx", "/usr/bin/uv")
 if any(shutil.which(name) for name in ("uv", "uvx")) or any(
-    Path(path).is_file() and os.access(path, os.X_OK) for path in paths
+    Path(path).is_file() for path in paths
 ):
     raise SystemExit("The runtime contains uv")
 """

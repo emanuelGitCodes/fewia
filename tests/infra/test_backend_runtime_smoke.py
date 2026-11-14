@@ -332,6 +332,22 @@ def test_runtime_probe_checks_real_uid_and_uv_executables(
 
 
 @pytest.mark.parametrize(
+    "known_path",
+    ["/uv", "/uvx", "/usr/local/bin/uv", "/usr/local/bin/uvx", "/usr/bin/uv"],
+)
+def test_runtime_probe_rejects_nonexecutable_uv_at_known_paths(
+    smoke: ModuleType, monkeypatch: pytest.MonkeyPatch, known_path: str
+) -> None:
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(Path, "is_file", lambda path: str(path) == known_path)
+    monkeypatch.setattr(os, "access", lambda path, mode: False)
+    with pytest.raises(SystemExit, match="The runtime contains uv"):
+        exec(smoke.RUNTIME_PROBE, {})
+
+
+@pytest.mark.parametrize(
     ("status", "body", "valid"),
     [
         (200, b'{"status":"ok"}', True),
