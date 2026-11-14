@@ -98,6 +98,31 @@ stdout or stderr. EOL failures show a fixed reason to update the base image.
 Download the artifact for all findings, complete reasons, package records,
 and full version strings.
 
+## Backend runtime smoke
+
+After the scan and evidence steps, the backend job checks the exact built
+image with [the runtime smoke script](../.github/scripts/backend-runtime-smoke.py).
+It runs when that image was built and the workflow was not cancelled.
+A smoke failure fails the job without preventing the earlier scan evidence steps.
+
+The smoke requires a local image ID and forbids pulls. It starts the image's
+default command as its configured nonroot user. It publishes no ports and
+disables external networking. The container has a read-only filesystem,
+dropped capabilities, and temporary scratch space.
+
+The API MUST return HTTP 200 with the expected health JSON. The probe checks
+that `uv` and `uvx` are absent from PATH and known binary locations, including
+non-executable retained files. Worker and bootstrap help commands MUST run
+with the installed Python. The probe removes its container after success,
+failure, or interruption.
+
+The pin tests cover literal `FROM`, `COPY`, and leading `RUN --mount` sources
+with ordinary backslash continuations. Named stages remain local. Numeric
+`COPY` indexes can name prior stages; numeric `RUN` mount sources are external
+image references. The tests do not implement arbitrary Dockerfile grammar.
+
+This smoke proves basic runtime startup, not a live provider or database journey.
+
 ## Hosted release boundary
 
 This workflow evaluates source-built CI images. It does not publish images,
