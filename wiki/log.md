@@ -5407,3 +5407,7 @@ The owner requested regression coverage and HTTP test stabilization in [PR 494](
 ## 2026-11-14 — Complete runtime PATH absence checks
 
 Terra requested changes at `7f4cd0b9` because non-executable `uvx` outside the fixed path list could pass the smoke. Repair `fb927f9d` checks both names in every PATH directory and retains fixed off-PATH locations. A real image with mode-0644 `/usr/bin/uvx` passed the old probe and failed after repair. The unchanged image still passed, and both new unit regressions failed against the old probe. The updated smoke and its tests passed focused lint, strict typing, and 199 tests before final gates and re-review.
+
+## 2026-11-14 — Check both tool names off PATH
+
+The second review identified `/usr/bin/uvx` retained outside PATH. Repair `cb75e753` checks `uv` and `uvx` across the same standard directory set and every runtime PATH entry. Fourteen standard-location cases cover both names; nine failed against the former probe. A real off-PATH mode-0644 fault changed from passing to failing while the unchanged backend image continued to pass. Focused validation passed 208 tests before final combined gates and review.
