@@ -3,7 +3,6 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from types import ModuleType
@@ -299,7 +298,7 @@ def test_smoke_reports_cleanup_failure(
 
 
 @pytest.mark.parametrize(
-    ("uid", "euid", "executable", "known_path"),
+    ("uid", "euid", "filename", "known_path"),
     [
         (0, 1000, None, False),
         (1000, 0, None, False),
@@ -309,25 +308,55 @@ def test_smoke_reports_cleanup_failure(
         (1000, 1000, None, False),
     ],
 )
-def test_runtime_probe_checks_real_uid_and_uv_executables(
+def test_runtime_probe_checks_real_uid_and_uv_files(
     smoke: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     uid: int,
     euid: int,
-    executable: str | None,
+    filename: str | None,
     known_path: bool,
 ) -> None:
     monkeypatch.setattr(os, "getuid", lambda: uid)
     monkeypatch.setattr(os, "geteuid", lambda: euid)
+    monkeypatch.setattr(os, "get_exec_path", lambda: ["/custom/bin"])
     monkeypatch.setattr(
-        shutil, "which", lambda name: "/bin/" + name if name == executable else None
+        Path,
+        "is_file",
+        lambda path: (
+            (known_path and str(path) == "/uv")
+            or (filename is not None and path == Path("/custom/bin") / filename)
+        ),
     )
-    monkeypatch.setattr(Path, "is_file", lambda path: known_path and str(path) == "/uv")
-    monkeypatch.setattr(os, "access", lambda path, mode: True)
-    if uid == 0 or euid == 0 or executable is not None or known_path:
+    if uid == 0 or euid == 0 or filename is not None or known_path:
         with pytest.raises(SystemExit):
             exec(smoke.RUNTIME_PROBE, {})
     else:
+        exec(smoke.RUNTIME_PROBE, {})
+
+
+@pytest.mark.parametrize("filename", ["uv", "uvx"])
+def test_runtime_probe_rejects_nonexecutable_files_on_custom_path(
+    smoke: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filename: str,
+) -> None:
+    runtime_bin = tmp_path / "custom-runtime-bin"
+    runtime_bin.mkdir()
+    binary = runtime_bin / filename
+    binary.write_bytes(b"")
+    binary.chmod(0o644)
+    assert binary.stat().st_mode & 0o777 == 0o644
+    monkeypatch.setenv("PATH", str(runtime_bin))
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    is_file = Path.is_file
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda path: path.is_relative_to(tmp_path) and is_file(path),
+    )
+    with pytest.raises(SystemExit, match="The runtime contains uv"):
         exec(smoke.RUNTIME_PROBE, {})
 
 
@@ -340,9 +369,8 @@ def test_runtime_probe_rejects_nonexecutable_uv_at_known_paths(
 ) -> None:
     monkeypatch.setattr(os, "getuid", lambda: 1000)
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(os, "get_exec_path", lambda: [])
     monkeypatch.setattr(Path, "is_file", lambda path: str(path) == known_path)
-    monkeypatch.setattr(os, "access", lambda path, mode: False)
     with pytest.raises(SystemExit, match="The runtime contains uv"):
         exec(smoke.RUNTIME_PROBE, {})
 

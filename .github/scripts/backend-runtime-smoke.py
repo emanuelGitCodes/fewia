@@ -17,15 +17,16 @@ MODULES = ("app.worker", "app.bootstrap_demo", "app.bootstrap_hosting")
 
 RUNTIME_PROBE = """
 import os
-import shutil
 from pathlib import Path
 
 if os.getuid() == 0 or os.geteuid() == 0:
     raise SystemExit("The runtime user is root")
 paths = ("/uv", "/uvx", "/usr/local/bin/uv", "/usr/local/bin/uvx", "/usr/bin/uv")
-if any(shutil.which(name) for name in ("uv", "uvx")) or any(
-    Path(path).is_file() for path in paths
-):
+if any(
+    (Path(directory) / name).is_file()
+    for directory in os.get_exec_path()
+    for name in ("uv", "uvx")
+) or any(Path(path).is_file() for path in paths):
     raise SystemExit("The runtime contains uv")
 """
 
