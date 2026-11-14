@@ -670,7 +670,7 @@ def test_workflow_keeps_full_scan_and_failure_propagation() -> None:
     assert "continue-on-error" not in source
     assert "|| true" not in source
     assert "--exit-on-eol 1" not in source
-    assert len(re.findall(r"^\s+if:", source, re.MULTILINE)) == 1
+    assert len(re.findall(r"^\s+if:", source, re.MULTILINE)) == 2
 
 
 @pytest.mark.parametrize("scanner_exit", [0, 23])

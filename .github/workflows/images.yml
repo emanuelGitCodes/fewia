@@ -282,3 +282,11 @@ jobs:
             ${{ runner.temp }}/trivy-reports/report.json
             ${{ runner.temp }}/trivy-reports/metadata.json
           if-no-files-found: error
+
+      - name: Smoke the built backend runtime
+        if: ${{ !cancelled() && matrix.name == 'backend-runtime' && steps.build.outcome == 'success' }}
+        env:
+          IMAGE_ID: ${{ steps.build.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/backend-runtime-smoke.py "$IMAGE_ID"
