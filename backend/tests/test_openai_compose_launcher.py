@@ -124,10 +124,10 @@ print(f"COMPOSE_{name}_STDERR", file=sys.stderr)
 sys.exit(int(os.environ.get(f"FAKE_{name}_STATUS", "0")))
 """
 FAKE_CLOCK_PYTHON = """\
+import builtins
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 
@@ -154,10 +154,37 @@ def sleep(seconds: float) -> None:
     now += seconds
 
 
-time.monotonic = monotonic
-time.sleep = sleep
+class LauncherTime:
+    __slots__ = ()
+    monotonic = staticmethod(monotonic)
+    sleep = staticmethod(sleep)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(time, name)
+
+
+launcher_time = LauncherTime()
+
+
+def launcher_import(
+    name: str,
+    globals: dict[str, object] | None = None,
+    locals: dict[str, object] | None = None,
+    fromlist: tuple[str, ...] = (),
+    level: int = 0,
+) -> object:
+    if name == "time" and level == 0:
+        return launcher_time
+    return builtins.__import__(name, globals, locals, fromlist, level)
+
+
+launcher_builtins = vars(builtins).copy()
+launcher_builtins["__import__"] = launcher_import
 sys.argv = sys.argv[1:]
-exec(compile(sys.stdin.read(), "compose-up.sh", "exec"), {"__name__": "__main__"})
+exec(
+    compile(sys.stdin.read(), "compose-up.sh", "exec"),
+    {"__name__": "__main__", "__builtins__": launcher_builtins},
+)
 """
 
 
@@ -738,6 +765,39 @@ def test_setup_timeout_stops_the_launch(launcher: Launcher, state: str) -> None:
     polls = [call for call in launcher.calls() if "ps" in call["args"]]
     assert len(polls) >= 2
     _assert_no_leak(launcher, result)
+
+
+def test_api_poll_clock_keeps_stdlib_time_real(
+    launcher: Launcher, api_poll_clock: Path
+) -> None:
+    wrapper = launcher.root.parent / "bin/python3"
+    result = subprocess.run(
+        [str(wrapper), "-"],
+        input="""\
+import importlib
+import time
+
+real_time = importlib.import_module("time")
+assert time.sleep is not real_time.sleep
+assert time.monotonic is not real_time.monotonic
+assert time.monotonic() == 0.0
+real_time.sleep(0)
+real_time.monotonic()
+assert time.monotonic() == 0.0
+time.sleep(0.1)
+assert time.monotonic() == 0.1
+""",
+        env=launcher.environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert result.stderr == ""
+    sleeps = [json.loads(line) for line in api_poll_clock.read_text().splitlines()]
+    assert sleeps == [{"at": 0.0, "seconds": 0.1}]
 
 
 def test_api_starting_then_healthy_becomes_ready(
