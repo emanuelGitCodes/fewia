@@ -103,6 +103,16 @@ if sub == "ps":
                 "healthy",
             ),
         }
+        if args[-1] == "api" and "FAKE_API_HEALTH_SEQUENCE" in os.environ:
+            states = json.loads(os.environ["FAKE_API_HEALTH_SEQUENCE"])
+            calls = [
+                json.loads(line)["args"]
+                for line in Path(os.environ["FAKE_LOG"]).read_text().splitlines()
+            ]
+            count = sum(
+                call[-4:] == ["ps", "--format", "json", "api"] for call in calls
+            )
+            entry["Health"] = states[min(count - 1, len(states) - 1)]
     if os.environ.get("FAKE_PS_STYLE", "array") == "array":
         print(json.dumps([entry]))
     else:
@@ -112,6 +122,42 @@ name = sub.upper()
 print(f"COMPOSE_{name}_STDOUT")
 print(f"COMPOSE_{name}_STDERR", file=sys.stderr)
 sys.exit(int(os.environ.get(f"FAKE_{name}_STATUS", "0")))
+"""
+FAKE_CLOCK_PYTHON = """\
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+now = 0.0
+clock_calls = 0
+limit = float(os.environ["FEWIA_API_TIMEOUT_SECONDS"])
+log = Path(os.environ["FAKE_CLOCK_LOG"])
+
+
+def monotonic() -> float:
+    global clock_calls
+    clock_calls += 1
+    if clock_calls > 100:
+        raise SystemExit("Polling exceeded the simulated clock call limit.")
+    return now
+
+
+def sleep(seconds: float) -> None:
+    global now
+    if seconds <= 0 or now + seconds > limit + 1e-9:
+        raise SystemExit("Polling exceeded the simulated deadline.")
+    with log.open("a") as stream:
+        stream.write(json.dumps({"at": now, "seconds": seconds}) + "\\n")
+    now += seconds
+
+
+time.monotonic = monotonic
+time.sleep = sleep
+sys.argv = sys.argv[1:]
+exec(compile(sys.stdin.read(), "compose-up.sh", "exec"), {"__name__": "__main__"})
 """
 
 
@@ -162,6 +208,7 @@ class Launcher:
         up_status: int = 0,
         raw_config: str | None = None,
         extra: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         environment = {
             **self.environment,
@@ -182,6 +229,7 @@ class Launcher:
             capture_output=True,
             text=True,
             check=False,
+            timeout=timeout,
         )
 
     def calls(self) -> list[dict[str, Any]]:
@@ -238,6 +286,16 @@ def launcher(tmp_path: Path) -> Launcher:
         FEWIA_DATABASE_TIMEOUT_SECONDS="0",
     )
     return Launcher(root, outside, log, environment)
+
+
+@pytest.fixture
+def api_poll_clock(launcher: Launcher) -> Path:
+    wrapper = launcher.root.parent / "bin/python3"
+    wrapper.write_text(f"#!{sys.executable}\n{FAKE_CLOCK_PYTHON}")
+    wrapper.chmod(0o755)
+    log = launcher.root.parent / "clock-sleeps.jsonl"
+    launcher.environment["FAKE_CLOCK_LOG"] = str(log)
+    return log
 
 
 class _ModelsHandler(BaseHTTPRequestHandler):
@@ -682,13 +740,63 @@ def test_setup_timeout_stops_the_launch(launcher: Launcher, state: str) -> None:
     _assert_no_leak(launcher, result)
 
 
+def test_api_starting_then_healthy_becomes_ready(
+    launcher: Launcher, api_poll_clock: Path
+) -> None:
+    result = launcher.run(
+        _config(),
+        extra={"FAKE_API_HEALTH_SEQUENCE": json.dumps(["starting", "healthy"])},
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert result.stdout == _text(_stages())
+    assert result.stderr == VISIBLE_STDERR
+    common = _compose_prefix(launcher, ("compose.yaml",))
+    calls = [call["args"] for call in launcher.calls()]
+    api_probes = [
+        index
+        for index, call in enumerate(calls)
+        if call == [*common, "ps", "--format", "json", "api"]
+    ]
+    assert len(api_probes) == 2
+    assert calls.index([*common, "up", "-d"]) < api_probes[0] < api_probes[1]
+    sleeps = [json.loads(line) for line in api_poll_clock.read_text().splitlines()]
+    assert sleeps == [{"at": 0.0, "seconds": 0.2}]
+    _assert_no_leak(launcher, result)
+
+
 @pytest.mark.parametrize("health", ["starting", "unhealthy"])
-def test_api_health_timeout_stops_the_launch(launcher: Launcher, health: str) -> None:
-    result = launcher.run(_config(), extra={"FAKE_API_HEALTH": health})
+@pytest.mark.parametrize("deadline", ["0.2", "5"])
+def test_api_health_timeout_stops_the_launch(
+    launcher: Launcher, api_poll_clock: Path, health: str, deadline: str
+) -> None:
+    result = launcher.run(
+        _config(),
+        extra={"FAKE_API_HEALTH": health, "FEWIA_API_TIMEOUT_SECONDS": deadline},
+        timeout=30,
+    )
     assert result.returncode == 1
     assert result.stdout == _text(_stages()[:20])
     assert result.stderr == f"{VISIBLE_STDERR}{ERROR}{API_FAILED}\n"
     assert "FEWIA is ready" not in result.stdout
+    common = _compose_prefix(launcher, ("compose.yaml",))
+    calls = [call["args"] for call in launcher.calls()]
+    api_probes = [
+        index
+        for index, call in enumerate(calls)
+        if call == [*common, "ps", "--format", "json", "api"]
+    ]
+    sleeps = [json.loads(line) for line in api_poll_clock.read_text().splitlines()]
+    assert len(api_probes) == len(sleeps) + 1 >= 2
+    if deadline == "5":
+        assert len(api_probes) >= 3
+    assert calls.index([*common, "up", "-d"]) < api_probes[0]
+    elapsed = 0.0
+    for sleep in sleeps:
+        assert sleep["at"] == pytest.approx(elapsed)
+        assert sleep["seconds"] > 0
+        elapsed += sleep["seconds"]
+    assert elapsed == pytest.approx(float(deadline))
     _assert_no_leak(launcher, result)
 
 
