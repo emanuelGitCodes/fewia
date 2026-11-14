@@ -1077,19 +1077,75 @@ def test_network_deadline_closes_the_peer_socket(
     monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
     request_received = Event()
-    peer_closed = Event()
-    chunks: list[bool] = []
-    monkeypatch.setattr(http_client, "REQUEST_SECONDS", 0.5)
+    cancellation_triggered = Event()
+    raw_entries: list[bool] = []
+    consumed: list[bytes] = []
+    drip_chunks = (b"a", b"b")
+    chunk_consumed = (Event(), Event())
+    deadlines: list[tuple[asyncio.AbstractEventLoop, asyncio.Timeout]] = []
+    triggered: list[float] = []
+    timeout_factory = asyncio.timeout
+    aiter_raw = httpx.Response.aiter_raw
+    watchdog_seconds = 5.0
+
+    def timeout(delay: float | None) -> asyncio.Timeout:
+        assert delay is not None
+        assert 0.0 < delay <= 45.0, f"Unexpected provider delay: {delay}"
+        context = timeout_factory(watchdog_seconds)
+        deadlines.append((asyncio.get_running_loop(), context))
+        return context
+
+    def expire_deadline() -> None:
+        assert len(deadlines) == 1, "The provider did not create one timeout"
+        loop, context = deadlines[0]
+        assert asyncio.get_running_loop() is loop
+        assert request_received.is_set(), "The server did not receive the request"
+        assert raw_entries == ([] if phase == "headers" else [True])
+        expected = list(drip_chunks) if phase == "drip" else []
+        assert consumed == expected, f"Unexpected consumed chunks: {consumed}"
+        assert not triggered, "The deadline was triggered more than once"
+        triggered.append(time.monotonic())
+        context.reschedule(loop.time())
+        cancellation_triggered.set()
+
+    async def observe_raw(
+        response: httpx.Response, chunk_size: int | None = None
+    ) -> AsyncIterator[bytes]:
+        assert response.status_code == 200
+        assert response.headers["content-length"] == "1000000"
+        raw_entries.append(True)
+        if phase == "stalled_body":
+
+            def expire_stalled_body() -> None:
+                assert response.is_stream_consumed, (
+                    "The client did not enter the real raw response iterator"
+                )
+                expire_deadline()
+
+            asyncio.get_running_loop().call_soon(expire_stalled_body)
+        async for chunk in aiter_raw(response, chunk_size):
+            assert phase == "drip", "The stalled response delivered body bytes"
+            index = len(consumed)
+            assert index < len(drip_chunks), "The server sent extra body bytes"
+            assert chunk == drip_chunks[index], f"Unexpected drip chunk: {chunk!r}"
+            yield chunk
+            consumed.append(chunk)
+            chunk_consumed[index].set()
+            if index == len(drip_chunks) - 1:
+                expire_deadline()
+
+    monkeypatch.setattr(http_client.asyncio, "timeout", timeout)
+    monkeypatch.setattr(httpx.Response, "aiter_raw", observe_raw)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
-        listener.settimeout(2.0)
+        listener.settimeout(watchdog_seconds)
         port = listener.getsockname()[1]
 
         def serve() -> None:
             connection, _ = listener.accept()
             with connection:
-                connection.settimeout(2.0)
+                connection.settimeout(watchdog_seconds)
                 request = b""
                 while b"\r\n\r\n" not in request:
                     chunk = connection.recv(65536)
@@ -1097,36 +1153,43 @@ def test_network_deadline_closes_the_peer_socket(
                     request += chunk
                 assert request.startswith(b"GET / HTTP/1.1\r\n")
                 request_received.set()
-                if phase != "headers":
+                if phase == "headers":
+                    assert len(deadlines) == 1, "The provider timeout is missing"
+                    loop, _ = deadlines[0]
+                    loop.call_soon_threadsafe(expire_deadline)
+                else:
                     connection.sendall(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n"
                     )
-                connection.settimeout(0.02)
-                deadline = time.monotonic() + 2.0
-                while time.monotonic() < deadline:
-                    try:
-                        data = connection.recv(65536)
-                    except TimeoutError:
-                        if phase == "drip":
-                            connection.sendall(b"x")
-                            chunks.append(True)
-                        continue
-                    assert data == b""
-                    peer_closed.set()
-                    return
-                raise AssertionError("The provider did not close the peer socket")
+                if phase == "drip":
+                    for chunk, acknowledged in zip(
+                        drip_chunks, chunk_consumed, strict=True
+                    ):
+                        connection.sendall(chunk)
+                        assert acknowledged.wait(watchdog_seconds), (
+                            f"The client did not consume drip chunk {chunk!r}"
+                        )
+                assert cancellation_triggered.wait(watchdog_seconds), (
+                    "The deadline was not triggered after phase entry"
+                )
+                connection.settimeout(2.0)
+                assert connection.recv(65536) == b"", (
+                    "The provider did not close the peer socket with EOF"
+                )
 
         with ThreadPoolExecutor(max_workers=1) as executor:
             server = executor.submit(serve)
-            started = time.monotonic()
             with http_client.build_http_client(f"http://127.0.0.1:{port}") as client:
-                with pytest.raises(httpx.ReadTimeout):
+                with pytest.raises(
+                    httpx.ReadTimeout, match="^Provider request deadline exceeded$"
+                ):
                     http_client.request_bounded(client, "GET", "/")
-            assert time.monotonic() - started < 2.0
-            server.result(timeout=2.0)
-    assert request_received.is_set()
-    assert peer_closed.is_set()
-    assert bool(chunks) == (phase == "drip")
+            assert len(triggered) == 1, (
+                "The harness watchdog expired before phase entry"
+            )
+            assert deadlines[0][1].expired()
+            server.result(timeout=3.0)
+        assert time.monotonic() - triggered[0] < 2.0, "Provider cleanup was not prompt"
     assert not any(
         thread.name.startswith("provider-request") for thread in enumerate_threads()
     )
